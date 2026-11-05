@@ -99,6 +99,10 @@ class TestAppFlow(unittest.TestCase):
         self.assertTrue(all(len(p) == n for p in st["particles"].values() if p))
         self.assertGreaterEqual(len(st["segs"]), n)
         self.assertTrue(all(0 <= s[0] < n for s in st["segs"]))
+        # траектории: по списку точек на каждую частицу, у частиц с треком — минимум две точки
+        self.assertEqual(len(st["tracks"]), n)
+        self.assertTrue(all(len(t) % 2 == 0 for t in st["tracks"]))
+        self.assertGreater(sum(len(t) >= 4 for t in st["tracks"]), n // 2)
 
         blur = sorted(b for b in st["particles"]["blur"] if b is not None)
         t = blur[len(blur) // 2]
@@ -183,10 +187,26 @@ class TestBrowserServer(unittest.TestCase):
                                              headers={"X-Spatter-Key": key, "Content-Type": "application/json"})
                 self.assertTrue(json.loads(urllib.request.urlopen(req).read())["ok"])
                 self.assertEqual(urllib.request.urlopen(url + "/fonts/PressStart2P-Regular.ttf").status, 200)
+                # интерфейс грузится с меткой времени, чтобы окно не брало его из кэша прошлой версии
+                self.assertIn("app.js' + window.SPATTER_BUST", html)
+                self.assertIn("app.css' + window.SPATTER_BUST", html)
+                for f in ("app.js?t=123", "app.css?t=123"):
+                    self.assertEqual(urllib.request.urlopen(url + "/" + f).status, 200)
                 srv.shutdown()
                 srv.server_close()
             finally:
                 os.environ.pop("SPATTER_HOME", None)
+
+
+class TestUiCache(unittest.TestCase):
+    def test_marker_written_once(self):
+        from spatter import __version__
+        from spatter.app.main import clear_stale_web_cache
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            clear_stale_web_cache(d)
+            with open(os.path.join(d, "ui_version"), encoding="utf-8") as f:
+                self.assertEqual(f.read(), __version__)
+            self.assertFalse(clear_stale_web_cache(d))          # та же версия — кэш не трогаем
 
 
 if __name__ == "__main__":

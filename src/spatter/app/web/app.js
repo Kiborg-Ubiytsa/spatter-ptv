@@ -412,7 +412,7 @@ function renderStack() {
       <span class="legend small"><span class="swatch swatch--kept"></span>резкие <span class="swatch swatch--rej"></span>размытые</span></div>
       <div class="stackview" id="stackview"><canvas id="stack-canvas" aria-label="Наложение всех кадров со следами частиц"></canvas></div>
       <p class="small dim" style="margin:0">${int(D.frames)} кадров друг на друге: в каждой точке — самая яркая вспышка за запись (кадр минус фон).
-        Линии — следы частиц на отдельных кадрах.</p>`;
+        Линия — траектория одной частицы: через её положения на всех кадрах; частица, видная на одном кадре, — короткий штрих её следа.</p>`;
 
     const { lo, hi } = blurRange(D);
     const T = S.st.T;
@@ -485,33 +485,57 @@ function drawStack() {
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(im, 0, 0, w, h);
   if (S.st.show === "none") return;
+  const sx = w / D.width, sy = h / D.height;
+  const X = (v) => (v + 0.5) * sx, Y = (v) => (v + 0.5) * sy;
+  // траектория частицы — ломаная через её положения на всех кадрах; частица, видная на одном
+  // кадре, — штрих её следа (у старых запусков точек траекторий нет — тогда только штрихи)
+  const tracks = D.tracks || [];
+  const path = (i) => {
+    const p = tracks[i];
+    if (p && p.length >= 4) {
+      ctx.moveTo(X(p[0]), Y(p[1]));
+      for (let j = 2; j < p.length; j += 2) ctx.lineTo(X(p[j]), Y(p[j + 1]));
+      return true;
+    }
+    return false;
+  };
+  const single = (i) => !(tracks[i] && tracks[i].length >= 4);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
   if (S.st.show === "particles") {
-    // каждая частица своим цветом: одна цепочка бус должна быть одного цвета от начала до конца;
+    // каждая частица своим цветом: одна цепочка бус — одна линия одного цвета от начала до конца;
     // смена цвета посреди цепочки — траекторию разрезали на несколько частиц
-    ctx.lineCap = "round";
-    ctx.lineWidth = Math.max(2, Math.min(5, k * 1.8));
-    const sx2 = w / D.width, sy2 = h / D.height;
+    ctx.lineWidth = Math.max(1.5, Math.min(3, k * 1.2));
+    const n = D.particles.blur.length;
+    for (let i = 0; i < n; i++) {
+      ctx.strokeStyle = PARTICLE_COLORS[(i * 7) % PARTICLE_COLORS.length];
+      ctx.beginPath();
+      path(i);
+      ctx.stroke();
+    }
     for (const s of D.segs) {
+      if (!single(s[0])) continue;
       ctx.strokeStyle = PARTICLE_COLORS[(s[0] * 7) % PARTICLE_COLORS.length];
       ctx.beginPath();
-      ctx.moveTo((s[1] + 0.5) * sx2, (s[2] + 0.5) * sy2);
-      ctx.lineTo((s[3] + 0.5) * sx2, (s[4] + 0.5) * sy2);
+      ctx.moveTo(X(s[1]), Y(s[2]));
+      ctx.lineTo(X(s[3]), Y(s[4]));
       ctx.stroke();
     }
     return;
   }
   const keep = keptMask(D, S.st.T);
-  const sx = w / D.width, sy = h / D.height;
   ctx.lineWidth = Math.max(1, Math.min(2, k * 0.8));
-  ctx.lineCap = "round";
   for (const pass of ["rejected", "kept"]) {
     if (S.st.show !== "both" && S.st.show !== pass) continue;
     ctx.strokeStyle = pass === "kept" ? SEG_KEPT : SEG_REJ;
     ctx.beginPath();
+    for (let i = 0; i < keep.length; i++) {
+      if (keep[i] === (pass === "kept")) path(i);
+    }
     for (const s of D.segs) {
-      if (keep[s[0]] !== (pass === "kept")) continue;
-      ctx.moveTo((s[1] + 0.5) * sx, (s[2] + 0.5) * sy);
-      ctx.lineTo((s[3] + 0.5) * sx, (s[4] + 0.5) * sy);
+      if (!single(s[0]) || keep[s[0]] !== (pass === "kept")) continue;
+      ctx.moveTo(X(s[1]), Y(s[2]));
+      ctx.lineTo(X(s[3]), Y(s[4]));
     }
     ctx.stroke();
   }

@@ -6,7 +6,13 @@
   <meta name="bridge-key" content="%%BRIDGE_KEY%%">
   <title>Spatter PTV</title>
   <link rel="icon" href="img/icon-32.png">
-  <link rel="stylesheet" href="app.css">
+  <script>
+    // Окно (WebKit) кэширует app.js и app.css: после обновления программы показывался
+    // интерфейс прошлой версии. Метка времени в адресе заставляет каждый запуск читать файлы заново.
+    window.SPATTER_BUST = "?t=" + Date.now();
+    document.write('<link rel="stylesheet" href="app.css' + window.SPATTER_BUST + '">');
+  </script>
+  <noscript><link rel="stylesheet" href="app.css"></noscript>
 </head>
 <body>
   <div class="app" id="app">
@@ -32,6 +38,6 @@
     <footer class="foot" id="foot"></footer>
   </div>
   <div id="overlay-root"></div>
-  <script src="app.js"></script>
+  <script>document.write('<script src="app.js' + window.SPATTER_BUST + '"><\/script>');</script>
 </body>
 </html>

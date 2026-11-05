@@ -23,6 +23,38 @@ def icon_path() -> str | None:
     return p if os.path.exists(p) else None
 
 
+BUNDLE_ID = "io.github.kiborg-ubiytsa.spatter"     # как в packaging/spatter.spec
+
+
+def clear_stale_web_cache(cfg_dir: str) -> bool:
+    """После обновления программы стирает кэш окна (WebKit на macOS), чтобы интерфейс не
+    остался от прошлой версии. Только кэш: настройки и результаты не трогаются.
+    Возвращает True, если кэш стирался."""
+    import shutil
+
+    from .. import __version__
+    marker = os.path.join(cfg_dir, "ui_version")
+    try:
+        with open(marker, encoding="utf-8") as f:
+            if f.read().strip() == __version__:
+                return False
+    except OSError:
+        pass
+    cleared = False
+    if sys.platform == "darwin" and getattr(sys, "frozen", False):
+        cache = os.path.join(os.path.expanduser("~/Library/Caches"), BUNDLE_ID)
+        if os.path.isdir(cache):
+            shutil.rmtree(cache, ignore_errors=True)
+            cleared = True
+    try:
+        os.makedirs(cfg_dir, exist_ok=True)
+        with open(marker, "w", encoding="utf-8") as f:
+            f.write(__version__)
+    except OSError:
+        pass
+    return cleared
+
+
 def run_window(api: Api, debug: bool = False) -> bool:
     try:
         import webview
@@ -39,6 +71,7 @@ def run_window(api: Api, debug: bool = False) -> bool:
                 return False
         except Exception:
             pass
+    clear_stale_web_cache(api._lib.cfg_dir)
     window = webview.create_window(
         TITLE, url=os.path.join(WEB_DIR, "index.html"), js_api=api,
         width=1440, height=920, min_size=(1100, 720), background_color="#efe4cc", text_select=True)

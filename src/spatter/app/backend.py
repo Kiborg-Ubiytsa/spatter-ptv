@@ -493,7 +493,9 @@ class Api:
         """Наложение кадров и следы частиц поверх него — для вкладки «Наложение».
 
         Частицы — столбцы одинаковой длины (id, размытие края, угол, скорость, вес,
-        способ измерения); segs — отрезки следов [номер частицы, x0, y0, x1, y1] в пикселях.
+        способ измерения); tracks — для каждой частицы её положения по кадрам подряд,
+        [x0, y0, x1, y1, …] в пикселях (траектория); segs — отрезки следов на отдельных
+        кадрах [номер частицы, x0, y0, x1, y1] — ими рисуются частицы, видные на одном кадре.
         """
         import pandas as pd
         from ..plots import read_selection
@@ -521,10 +523,13 @@ class Api:
         P = P.reset_index(drop=True)
         index = {int(pid): i for i, pid in enumerate(P["particle"])}
         segs = []
+        tracks = [[] for _ in range(len(P))]
         dp = os.path.join(run_dir, "detections.csv.gz")
         if os.path.exists(dp):
-            D = pd.read_csv(dp, usecols=["track", "x", "y", "theta", "ext_major"])
+            D = pd.read_csv(dp, usecols=["track", "frame", "x", "y", "theta", "ext_major"])
             D = D[D["track"].isin(index.keys())]
+            for tr, g in D.sort_values("frame").groupby("track", sort=False):
+                tracks[index[int(tr)]] = np.round(g[["x", "y"]].to_numpy(), 1).ravel().tolist()
             ux, uy = np.cos(D["theta"].to_numpy()), np.sin(D["theta"].to_numpy())
             half = np.maximum(D["ext_major"].to_numpy() - 1.0, 1.0) / 2
             x, y = D["x"].to_numpy(), D["y"].to_numpy()
@@ -548,7 +553,7 @@ class Api:
                            weight=col("weight", 4) if "weight" in P else [1.0] * len(P),
                            width=col("width_mm", 3),
                            method=P["method"].astype(str).tolist() if "method" in P else []),
-            segs=segs, selection=sel,
+            segs=segs, tracks=tracks, selection=sel,
         )
 
     @api_method
