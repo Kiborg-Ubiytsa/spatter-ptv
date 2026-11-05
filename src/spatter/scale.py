@@ -19,9 +19,13 @@ def _period_fft(s: np.ndarray, pmin: float, pmax: float) -> tuple[float, float]:
     F = np.abs(np.fft.rfft(s * np.hanning(len(s)), n))
     f = np.fft.rfftfreq(n)
     m = (f > 1 / pmax) & (f < 1 / pmin)
-    i = int(np.argmax(np.where(m, F, 0)))
+    idx = np.nonzero(m)[0]
+    # максимум ищется только среди разрешённых частот: у однотонной строки спектр
+    # почти нулевой, и argmax по всему массиву мог бы указать на нулевую частоту
+    i = int(np.clip(idx[np.argmax(F[idx])], 1, len(F) - 2))
     y0, y1, y2 = np.log(F[i - 1:i + 2] + 1e-12)
-    d = 0.5 * (y0 - y2) / (y0 - 2 * y1 + y2)
+    den = y0 - 2 * y1 + y2
+    d = 0.5 * (y0 - y2) / den if den < 0 else 0.0         # вершина параболы по трём точкам
     fr = f[i] + d * (f[1] - f[0])
     power = F[i] / (np.median(F[m]) + 1e-12)
     return 1.0 / fr, power
