@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.pytest_cache/
+results/
+validation/
+validation_depth/
+smoke-frames/
+smoke.zip
+*.zip
+.DS_Store
+Thumbs.db

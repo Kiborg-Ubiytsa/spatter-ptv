@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="bridge-key" content="%%BRIDGE_KEY%%">
+  <title>Spatter PTV</title>
+  <link rel="icon" href="img/icon-32.png">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div class="app" id="app">
+    <header class="top">
+      <div class="brand">
+        <img src="img/icon-64.png" alt="" width="64" height="64">
+        <div>
+          <div class="px brand__name">Spatter PTV</div>
+          <span class="sub px px-8">скорости · углы · размеры частиц</span>
+        </div>
+      </div>
+      <nav class="tabs" aria-label="Разделы">
+        <button class="btn tab" data-tab="data">Данные</button>
+        <button class="btn tab" data-tab="proc">Обработка</button>
+        <button class="btn tab" data-tab="stack">Наложение</button>
+        <button class="btn tab" data-tab="res">Результаты</button>
+      </nav>
+      <button class="btn right" id="btn-settings"><span data-icon="gear"></span>Настройки</button>
+    </header>
+
+    <main class="main" id="main" aria-live="polite"></main>
+
+    <footer class="foot" id="foot"></footer>
+  </div>
+  <div id="overlay-root"></div>
+  <script src="app.js"></script>
+</body>
+</html>

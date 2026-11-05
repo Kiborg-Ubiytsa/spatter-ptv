@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spatter-ptv"
+version = "0.3.0"
+description = "Spatter PTV: скорости, углы вылета и размеры частиц по скоростной видеосъёмке (кросс-корреляционный трекинг)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+  "numpy>=1.24",
+  "scipy>=1.10",
+  "scikit-image>=0.21",
+  "pandas>=2.0",
+  "matplotlib>=3.8",
+  "pillow>=10",
+  "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+app = ["pywebview>=5.3"]
+build = ["pyinstaller>=6.6"]
+test = ["pytest>=7"]
+
+[project.scripts]
+spatter = "spatter.cli:main"
+
+[project.gui-scripts]
+spatter-app = "spatter.app.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"spatter.app" = ["web/*.html", "web/*.css", "web/*.js", "web/fonts/*", "web/img/*"]

@@ -1,0 +1,92 @@
+name: Сборка
+
+# Запускается на метке версии v* (например v0.3.1) или вручную (Actions → Run workflow).
+# Собирает программу под Windows, macOS (Apple Silicon) и Linux, проверяет каждую сборку
+# на синтетической записи в zip и выкладывает архивы в Releases.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+            exe: dist/Spatter/Spatter.exe
+          - os: macos-14
+            name: macos-arm64
+            exe: dist/Spatter.app/Contents/MacOS/Spatter
+          - os: ubuntu-22.04
+            name: linux
+            exe: dist/Spatter/Spatter
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Зависимости
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[app,build,test]"
+      - name: Тесты
+        run: python -m pytest -q tests
+      - name: Сборка
+        run: pyinstaller packaging/spatter.spec --noconfirm
+      - name: Синтетическая запись в zip
+        run: |
+          python -m spatter synth smoke-frames --frames 300 --rate 0.15
+          python -c "import shutil; shutil.make_archive('smoke', 'zip', 'smoke-frames')"
+      - name: Проверка собранной программы
+        run: python packaging/smoke_test.py "${{ matrix.exe }}" smoke.zip
+      - name: Архив
+        run: |
+          cd dist
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z a -tzip "../Spatter-${{ matrix.name }}.zip" Spatter
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            ditto -c -k --keepParent Spatter.app "../Spatter-${{ matrix.name }}.zip"
+          else
+            tar czf "../Spatter-${{ matrix.name }}.tar.gz" Spatter
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Spatter-${{ matrix.name }}
+          path: Spatter-${{ matrix.name }}.*
+          retention-days: 30
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'NOTES'
+          Spatter PTV: скорости, углы вылета и размеры частиц по скоростной съёмке.
+
+          Скачай архив для своей системы, распакуй и запусти Spatter (Spatter.exe, Spatter.app).
+          Подписи разработчика нет, поэтому при первом запуске:
+          - Windows: «Windows защитила ваш компьютер» → «Подробнее» → «Выполнить в любом случае».
+          - macOS: правый клик по Spatter.app → «Открыть» → «Открыть».
+
+          Подробно — в README.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" artifacts/* --repo "$GITHUB_REPOSITORY" \
+            --title "Spatter PTV ${GITHUB_REF_NAME#v}" --notes-file notes.md
