@@ -460,8 +460,15 @@ def particle_table(dets: pd.DataFrame, cfg: Config) -> tuple[pd.DataFrame, dict]
         edges = good["edge_px"].dropna() if "edge_px" in good else pd.Series(dtype=float)
         blur_px = float(edges.max()) if len(edges) else float("nan")
         path_px = float(np.median([_streak_path(r) for r in good.itertuples()]))
+        # начальное направление полёта — по первым (до трёх) кадрам: для отбора «из источника»
+        # траектория продлевается назад отсюда; у изогнутых траекторий средняя скорость не годится
+        k = min(3, n) - 1
+        df0 = float(g["frame"].iloc[k] - g["frame"].iloc[0]) if k > 0 else 0.0
+        vx0 = (g["x"].iloc[k] - g["x"].iloc[0]) / df0 * fps if df0 > 0 else np.nan
+        vy0 = (g["y"].iloc[k] - g["y"].iloc[0]) / df0 * fps if df0 > 0 else np.nan
         base = dict(
             particle=int(tr), n_frames=n, frame_first=int(g["frame"].iloc[0]),
+            vx0_px_s=float(vx0), vy0_px_s=float(vy0),
             t_first_s=float((g["frame"].iloc[0]) / fps),
             x_first_px=float(g["x"].iloc[0]), y_first_px=float(g["y"].iloc[0]),
             x_front_first_px=float(g["front_x"].iloc[0]), y_front_first_px=float(g["front_y"].iloc[0]),
@@ -528,6 +535,8 @@ def particle_table(dets: pd.DataFrame, cfg: Config) -> tuple[pd.DataFrame, dict]
         # ось следа уже направлена от монетки (см. detect.measure_regions)
         P.loc[ok, "vx_px_s"] = sp_px_s * ux
         P.loc[ok, "vy_px_s"] = sp_px_s * uy
+        P.loc[ok, "vx0_px_s"] = sp_px_s * ux          # видна на одном кадре: направление — ось следа
+        P.loc[ok, "vy0_px_s"] = sp_px_s * uy
         P.loc[ok, "method"] = "streak"
     P = P[P.method.isin(["track", "streak"])].copy()
 

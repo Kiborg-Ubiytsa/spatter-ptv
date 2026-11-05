@@ -121,7 +121,19 @@ class TestAppFlow(unittest.TestCase):
         self.assertEqual(j["state"], "error")
         self.assertIn("не осталось", j["error"])
 
-        j = self.wait(a.apply_selection(run, None)["data"]["id"])     # снять отбор
+        j = self.wait(a.apply_selection(run, None)["data"]["id"])     # снять отбор (источник прежний)
+        self.assertEqual(j["result"]["kept"], j["result"]["total"])
+
+        # источник: в окне — те же частицы, что в графиках; область запоминается для набора
+        self.assertIn("x0", st["particles"])
+        j = self.wait(a.apply_selection(run, None, [20, 90, 60, 210])["data"]["id"])
+        self.assertEqual(j["state"], "done", j)
+        self.assertEqual(j["result"]["source"], [20.0, 90.0, 60.0, 210.0])
+        self.assertGreater(j["result"]["kept"], 0.8 * j["result"]["total"])
+        self.assertEqual(a.dataset_info(ds["id"])["data"]["src_rect"], [20.0, 90.0, 60.0, 210.0])
+        self.assertEqual(a.run_results(run)["data"]["selection"]["source"], [20.0, 90.0, 60.0, 210.0])
+        self.assertFalse(a.apply_selection(run, None, [1, 2, 3])["ok"])          # не четыре числа
+        j = self.wait(a.apply_selection(run, None, None)["data"]["id"])          # весь кадр
         self.assertEqual(j["result"]["kept"], j["result"]["total"])
 
     def test_folder_and_cancel(self):

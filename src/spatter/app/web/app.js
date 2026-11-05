@@ -103,7 +103,8 @@ const S = {
   info: {},
   data: { path: "", err: null, notice: null },
   proc: { params: {}, index: 0, preview: null, prevErr: null, prevLoading: false, scale: null, scaleErr: null, scalePath: "", showScale: false, err: null },
-  st: { run: null, data: null, err: null, loading: false, T: null, show: "both", notice: null },
+  st: { run: null, data: null, err: null, loading: false, T: null, show: "both", notice: null,
+        src: null, picking: false, drag: null },
   res: { runs: [], run: null, data: null, chart: "angle", err: null },
   jobs: [],
   dialog: null,
@@ -356,8 +357,47 @@ function blurRange(D) {
   const hi = Math.ceil(q(0.995) * 20) / 20 + BLUR_STEP;      // крайнее правое положение = без отбора
   return { lo, hi, sorted: b };
 }
+// ---- отбор «из источника»: та же проверка, что spatter/source.py (ray_hits_rect); их сверяет тест
+const SOURCE_MARGIN_PX = 2.0;
+// луч (x, y) + t·(dx, dy), t ≥ 0, проходит через прямоугольник r = [x0, y0, x1, y1] (с запасом m)
+function rayHitsRect(x, y, dx, dy, r, m) {
+  if (![x, y, dx, dy].every(Number.isFinite) || (dx === 0 && dy === 0)) return false;
+  let tmin = 0, tmax = Infinity;
+  const ax = [[x, dx, r[0] - m, r[2] + m], [y, dy, r[1] - m, r[3] + m]];
+  for (const [p, d, lo, hi] of ax) {
+    if (Math.abs(d) < 1e-12) { if (p < lo || p > hi) return false; continue; }
+    const t1 = (lo - p) / d, t2 = (hi - p) / d;
+    tmin = Math.max(tmin, Math.min(t1, t2));
+    tmax = Math.min(tmax, Math.max(t1, t2));
+  }
+  return tmin <= tmax;
+}
+// частица прилетела из источника: её траектория, продлённая назад от первого положения, проходит через него
+function sourceMask(D) {
+  const P = D.particles, n = P.blur.length, r = S.st.src;
+  if (!r || !P.x0) return new Array(n).fill(true);
+  const key = S.st.run + "|" + r.join(",");
+  if (D._srcKey !== key) {
+    D._srcMask = P.x0.map((x, i) => rayHitsRect(x, P.y0[i], -(P.vx0[i] ?? NaN), -(P.vy0[i] ?? NaN), r, SOURCE_MARGIN_PX));
+    D._srcKey = key;
+  }
+  return D._srcMask;
+}
 function keptMask(D, T) {
-  return D.particles.blur.map((v) => T === null || (v !== null && v <= T));
+  const src = sourceMask(D);
+  return D.particles.blur.map((v, i) => (T === null || (v !== null && v <= T)) && src[i]);
+}
+function sameRect(a, b) { return JSON.stringify(a ?? null) === JSON.stringify(b ?? null); }
+function selectionDirty(D) {
+  return (D.selection?.max_blur_px ?? null) !== (S.st.T ?? null) || !sameRect(D.selection?.source, S.st.src);
+}
+function savedSelectionText(D) {
+  const sel = D.selection || {};
+  const parts = [];
+  if (sel.max_blur_px) parts.push(`размытие ≤ ${num(sel.max_blur_px, 2)} пикс`);
+  if (sel.source) parts.push("только из источника");
+  return parts.length ? `Графики сейчас построены по частицам: ${parts.join(", ")} (${int(sel.kept)} из ${int(sel.total)}).`
+    : "Графики сейчас построены по всем частицам.";
 }
 function wstats(xs, ws) {
   let sw = 0, m = 0;
@@ -386,6 +426,7 @@ function selectionStats(D, T) {
   });
   return {
     keep, n: keep.filter(Boolean).length, total: keep.length,
+    nSrc: S.st.src ? sourceMask(D).filter(Boolean).length : null,
     speedKept: median(pick(P.speed, true)), speedAll: median(P.speed.filter((v) => v !== null)),
     angKept: wstats(ang, w), angAll: wstats(angAll, wAll), ang, w, angAllArr: angAll, wAll,
   };
@@ -409,7 +450,7 @@ function renderStack() {
       ["particles", "По частицам"], ["none", "Без следов"]];
     left += `<div class="row"><div class="seg" role="group" aria-label="Что показывать поверх">${shows.map(([k, t]) =>
       `<button class="btn btn--sm ${S.st.show === k ? "is-on" : ""}" data-show="${k}" aria-pressed="${S.st.show === k}">${t}</button>`).join("")}</div>
-      <span class="legend small"><span class="swatch swatch--kept"></span>резкие <span class="swatch swatch--rej"></span>размытые</span></div>
+      <span class="legend small"><span class="swatch swatch--kept"></span>отобранные <span class="swatch swatch--rej"></span>отброшенные</span></div>
       <div class="stackview" id="stackview"><canvas id="stack-canvas" aria-label="Наложение всех кадров со следами частиц"></canvas></div>
       <p class="small dim" style="margin:0">${int(D.frames)} кадров друг на друге: в каждой точке — самая яркая вспышка за запись (кадр минус фон).
         Линия — траектория одной частицы: через её положения на всех кадрах; частица, видная на одном кадре, — короткий штрих её следа.</p>`;
@@ -418,8 +459,11 @@ function renderStack() {
     const T = S.st.T;
     const val = T === null ? hi : Math.min(Math.max(T, lo), hi);
     const st = selectionStats(D, T);
-    const saved = D.selection?.max_blur_px ?? null;
-    const dirty = (saved ?? null) !== (T ?? null);
+    const dirty = selectionDirty(D);
+    right += field("Источник частиц", `<div class="toolbar">
+        <button class="btn btn--sm ${S.st.picking ? "is-on" : ""}" data-act="pick-src" aria-pressed="${S.st.picking}">${S.st.picking ? "Обведи источник на картинке…" : S.st.src ? "Выбрать заново" : "Выбрать на картинке"}</button>
+        <button class="btn btn--sm" data-act="clear-src" ${S.st.src ? "" : "disabled"}>Весь кадр</button></div>`,
+      "Обведи мышью пятно, откуда вылетают частицы. Останутся частицы, чья траектория, продлённая назад, проходит через эту область, — рикошеты от стенок отсеются.");
     right += `<p class="small" style="margin:0">Частица, вылетающая из фокальной плоскости, размыта. Отрежь размытые —
       останутся летящие в резком слое, и угол у них измеряется без искажения проекцией.</p>`;
     right += field("Допустимое размытие края, пикс", `<div class="toolbar">
@@ -436,16 +480,17 @@ function renderStack() {
     if (job && job.state !== "done") right += jobProgress(job, { segs: 24 });
     const busy = job && job.state === "running";
     right += `<button class="btn btn--brass btn--wide" data-act="apply-sel" ${busy || !st.n ? "disabled" : ""}>${icon("check")}${dirty ? "Применить к графикам" : "Перестроить графики"}</button>
-      <p class="small dim" style="margin:0" id="sel-saved">${saved === null ? "Графики сейчас построены по всем частицам." : `Графики сейчас построены по частицам с размытием ≤ ${num(saved, 2)} пикс (${int(D.selection.kept)} из ${int(D.selection.total)}).`}</p>`;
+      <p class="small dim" style="margin:0" id="sel-saved">${savedSelectionText(D)}</p>`;
   }
   return `<div class="screen screen--stack">
     ${panel("Наложение кадров", left, { aside: D ? `${D.width}×${D.height} пикс` : "" })}
-    ${panel("Резкость", right || `<div class="empty"></div>`)}</div>`;
+    ${panel("Отбор частиц", right || `<div class="empty"></div>`)}</div>`;
 }
 function selTable(st) {
   const pct = st.total ? Math.round((100 * st.n) / st.total) : 0;
   return `<thead><tr><th></th><th class="px px-8">отобранные</th><th class="px px-8">все</th></tr></thead><tbody>
     <tr><td>частиц</td><td>${int(st.n)} <span class="dim">(${pct} %)</span></td><td>${int(st.total)}</td></tr>
+    ${st.nSrc !== null ? `<tr><td>из них из источника</td><td></td><td>${int(st.nSrc)}</td></tr>` : ""}
     <tr><td>разброс угла σ</td><td>${num(st.angKept.sd, 1)}°</td><td>${num(st.angAll.sd, 1)}°</td></tr>
     <tr><td>медиана скорости</td><td>${num(st.speedKept, 1)} м/с</td><td>${num(st.speedAll, 1)} м/с</td></tr></tbody>`;
 }
@@ -459,6 +504,7 @@ function image(src) {
 function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
 const PARTICLE_COLORS = ["#e6194b", "#3cb44b", "#ffe119", "#4363d8", "#f58231", "#911eb4", "#46f0f0",
   "#f032e6", "#bcf60c", "#fabebe", "#008080", "#e6beff"];
+const SRC_COLOR = "#ffd166";
 const SEG_KEPT = "#62f2e2";
 const SEG_REJ = "#ff5a4a";
 function fitCanvas(cv, w, h) {
@@ -484,9 +530,25 @@ function drawStack() {
   const ctx = fitCanvas(cv, w, h);
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(im, 0, 0, w, h);
-  if (S.st.show === "none") return;
   const sx = w / D.width, sy = h / D.height;
   const X = (v) => (v + 0.5) * sx, Y = (v) => (v + 0.5) * sy;
+  cv.style.cursor = S.st.picking ? "crosshair" : "";
+  if (S.st.show !== "none") drawTracks(ctx, D, k, X, Y);
+  // источник: сохранённый — сплошной рамкой, выделяемый сейчас — пунктиром
+  for (const [r, dash] of [[S.st.src, []], [S.st.drag, [6, 4]]]) {
+    if (!r) continue;
+    const x0 = X(Math.min(r[0], r[2])), y0 = Y(Math.min(r[1], r[3]));
+    const x1 = X(Math.max(r[0], r[2])), y1 = Y(Math.max(r[1], r[3]));
+    ctx.setLineDash(dash); ctx.lineWidth = 2; ctx.strokeStyle = SRC_COLOR;
+    ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    ctx.setLineDash([]);
+    if (!dash.length) {
+      ctx.font = "600 12px 'IBM Plex Mono', monospace"; ctx.fillStyle = SRC_COLOR; ctx.textBaseline = "bottom";
+      ctx.fillText("источник", x0, y0 - 3);
+    }
+  }
+}
+function drawTracks(ctx, D, k, X, Y) {
   // траектория частицы — ломаная через её положения на всех кадрах; частица, видная на одном
   // кадре, — штрих её следа (у старых запусков точек траекторий нет — тогда только штрихи)
   const tracks = D.tracks || [];
@@ -624,9 +686,8 @@ function updateSelection() {
   const T = S.st.T;
   const lbl = document.getElementById("blur-val"); if (lbl) lbl.textContent = T === null ? "все" : num(T, 2);
   const tbl = document.getElementById("sel-table"); if (tbl) tbl.innerHTML = selTable(selectionStats(D, T));
-  const saved = D.selection?.max_blur_px ?? null;
   const btn = document.querySelector('[data-act="apply-sel"]');
-  if (btn) btn.innerHTML = `${icon("check")}${(saved ?? null) !== (T ?? null) ? "Применить к графикам" : "Перестроить графики"}`;
+  if (btn) btn.innerHTML = `${icon("check")}${selectionDirty(D) ? "Применить к графикам" : "Перестроить графики"}`;
   const reset = document.querySelector('[data-act="reset-sel"]'); if (reset) reset.disabled = T === null;
   drawStackAll();
 }
@@ -664,11 +725,12 @@ function renderRes() {
     const s = D.summary, k = D.kept || {};
     const sel = D.selection || {};
     right += `<div class="tiles">
-      ${tile(int(k.n ?? s.particles), sel.max_blur_px ? `частиц из ${int(sel.total)}` : "частиц")}
+      ${tile(int(k.n ?? s.particles), sel.max_blur_px || sel.source ? `частиц из ${int(sel.total)}` : "частиц")}
       ${tile(num(k.speed?.median, 1), "медиана скорости, м/с")}
       ${tile(num(k.v_normal?.median, 1), "вдоль нормали, м/с")}
       ${tile(num(k.width?.median, 2), "ширина следа, мм")}
-      ${tile(sel.max_blur_px ? num(sel.max_blur_px, 2) : "все", "порог размытия, пикс")}</div>`;
+      ${tile(sel.max_blur_px ? num(sel.max_blur_px, 2) : "все", "порог размытия, пикс")}
+      ${tile(sel.source ? "да" : "нет", "только из источника")}</div>`;
     right += `<div class="row" role="tablist">${CHARTS.filter(([c]) => D.figures[c]).map(([c, t]) =>
       `<button class="btn ${S.res.chart === c ? "is-on" : ""}" role="tab" aria-selected="${S.res.chart === c}" data-chart="${c}">${t}</button>`).join("")}</div>`;
     const ch = CHARTS.find(([c]) => c === S.res.chart && D.figures[c]) || CHARTS.find(([c]) => D.figures[c]);
@@ -761,6 +823,8 @@ async function openStack(path) {
     try {
       S.st.data = await call("stack_data", target);
       S.st.T = S.st.data.selection?.max_blur_px ?? null;
+      S.st.src = S.st.data.selection?.source ?? null;
+      S.st.picking = false; S.st.drag = null;
     } catch (e) { S.st.err = e.message; }
     S.st.loading = false;
   }
@@ -853,9 +917,12 @@ async function act(el, e) {
       case "goto-run": S.tab = "stack"; S.confirm = null; await openStack(el.dataset.path); break;
       case "apply-sel": {
         S.st.notice = null; S.st.err = null;
-        await call("apply_selection", S.st.run, S.st.T); await pollNow(); break;
+        S.st.picking = false;
+        await call("apply_selection", S.st.run, S.st.T, S.st.src); await pollNow(); break;
       }
       case "reset-sel": S.st.T = null; render(); break;
+      case "pick-src": S.st.picking = !S.st.picking; S.st.drag = null; render(); break;
+      case "clear-src": S.st.src = null; S.st.picking = false; S.st.drag = null; S.st.notice = null; render(); break;
       case "open-run": await openRun(el.dataset.path); break;
       case "delete-run":
         if (!askConfirm("run:" + el.dataset.path)) break;
@@ -940,7 +1007,36 @@ document.addEventListener("submit", async (e) => {
     } catch (err) { S.setErr = err.message; render(); }
   }
 });
+function canvasToImage(e) {
+  const cv = document.getElementById("stack-canvas"), D = S.st.data;
+  const rc = cv.getBoundingClientRect();
+  const clamp = (v, hi) => Math.min(Math.max(v, 0), hi);
+  return [clamp((e.clientX - rc.left) / rc.width * D.width - 0.5, D.width - 1),
+          clamp((e.clientY - rc.top) / rc.height * D.height - 0.5, D.height - 1)];
+}
+document.addEventListener("pointerdown", (e) => {
+  if (!S.st.picking || !S.st.data || e.target.id !== "stack-canvas") return;
+  e.preventDefault();
+  const p = canvasToImage(e);
+  S.st.drag = [p[0], p[1], p[0], p[1]];
+  e.target.setPointerCapture?.(e.pointerId);
+});
+document.addEventListener("pointermove", (e) => {
+  if (!S.st.drag) return;
+  const p = canvasToImage(e);
+  S.st.drag[2] = p[0]; S.st.drag[3] = p[1];
+  drawStack();
+});
+document.addEventListener("pointerup", (e) => {
+  if (!S.st.drag) return;
+  const [a, b, c, d] = S.st.drag;
+  S.st.drag = null;
+  const r = [Math.min(a, c), Math.min(b, d), Math.max(a, c), Math.max(b, d)].map((v) => Math.round(v * 10) / 10);
+  if (r[2] - r[0] >= 2 && r[3] - r[1] >= 2) { S.st.src = r; S.st.picking = false; S.st.notice = null; render(); }
+  else drawStack();
+});
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && S.st.picking) { S.st.picking = false; S.st.drag = null; render(); return; }
   if (e.key === "Escape" && S.dialog) { S.dialog = null; render(); }
 });
 
@@ -988,7 +1084,7 @@ async function onJobFinished(j) {
   if (j.kind === "plots" && j.state === "done") {
     const r = j.result;
     if (S.st.data && S.st.run === r.run) {
-      S.st.data.selection = { max_blur_px: r.max_blur_px, kept: r.kept, total: r.total };
+      S.st.data.selection = { max_blur_px: r.max_blur_px, kept: r.kept, total: r.total, source: r.source };
       S.st.notice = `Графики перестроены по ${int(r.kept)} частицам из ${int(r.total)}. <a href="#" data-tab-go="res">Открыть графики</a>`;
     }
     if (S.res.run === r.run) S.res.data = null;

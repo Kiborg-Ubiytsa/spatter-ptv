@@ -15,6 +15,7 @@ from spatter.detect import cross_profile, is_ring, split_merged
 from spatter.io import list_frames, read_frame, zip_folders
 from spatter.link import ncc_shift
 from spatter.scale import measure_scale
+from spatter.source import from_source, ray_hits_rect
 from spatter.tracks import _assign, build_tracks, merge_twins
 
 
@@ -219,6 +220,56 @@ class TestTracking(unittest.TestCase):
         self.assertEqual(M.track.nunique(), 1)
         self.assertEqual(len(M), 10)
         self.assertAlmostEqual(M.y.mean(), 50.0)
+
+
+class TestSource(unittest.TestCase):
+    """Частица из источника: траектория, продлённая назад от первого положения, проходит через него."""
+
+    R = [10, 140, 40, 160]
+
+    def test_ray(self):
+        hit = lambda *a: bool(ray_hits_rect(*a, self.R))
+        self.assertTrue(hit(200, 150, -100, 0))          # летит вправо от источника
+        self.assertFalse(hit(200, 150, 100, 0))          # источник впереди, а не позади
+        self.assertFalse(hit(200, 50, -100, 0))          # мимо по высоте
+        self.assertTrue(hit(25, 150, 5, 5))              # первое положение уже в источнике
+        self.assertTrue(hit(200, 250, -175, -100))       # наклонная траектория
+        self.assertFalse(hit(200, 150, 0, 0))
+        self.assertFalse(hit(np.nan, 150, -1, 0))
+
+    def test_ricochet_rejected(self):
+        """Рикошет от верхней стенки летит вниз-вправо: его продолжение назад уходит в стенку."""
+        P = pd.DataFrame(dict(x_first_px=[100.0, 300.0], y_first_px=[150.0, 20.0],
+                              vx_px_s=[5000.0, 3000.0], vy_px_s=[0.0, 4000.0],
+                              vx0_px_s=[5000.0, 3000.0], vy0_px_s=[0.0, 4000.0]))
+        self.assertEqual(from_source(P, self.R).tolist(), [True, False])
+        self.assertEqual(from_source(P, None).tolist(), [True, True])
+
+    def test_js_matches_python(self):
+        """Окно отбирает частицы той же проверкой, что и графики (rayHitsRect в app.js)."""
+        import json
+        import re
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("нет node")
+        js = open(os.path.join(os.path.dirname(__file__), "..", "src", "spatter", "app", "web", "app.js"),
+                  encoding="utf-8").read()
+        fn = re.search(r"function rayHitsRect\(.*?\n}\n", js, re.S).group(0)
+        margin = re.search(r"const SOURCE_MARGIN_PX = ([0-9.]+);", js).group(1)
+        rng = np.random.default_rng(0)
+        cases = np.column_stack([rng.uniform(-50, 750, 400), rng.uniform(-50, 350, 400),
+                                 rng.normal(0, 50, 400), rng.normal(0, 50, 400)])
+        cases[::17, 2] = 0.0                                 # вертикальные и горизонтальные лучи
+        cases[::19, 3] = 0.0
+        out = subprocess.run([node, "-e", fn + f"; const C = {json.dumps(cases.tolist())};"
+                              f"console.log(JSON.stringify(C.map(c => rayHitsRect(c[0], c[1], c[2], c[3], "
+                              f"{json.dumps(self.R)}, {margin}))));"], capture_output=True, text=True, check=True)
+        js_res = json.loads(out.stdout)
+        py_res = ray_hits_rect(cases[:, 0], cases[:, 1], cases[:, 2], cases[:, 3], self.R).tolist()
+        self.assertEqual(js_res, py_res)
+        self.assertGreater(sum(py_res), 5)
 
 
 class TestErodeCache(unittest.TestCase):

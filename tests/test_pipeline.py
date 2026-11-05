@@ -63,9 +63,21 @@ class TestPipeline(unittest.TestCase):
         self.assertEqual(int(P["selected"].sum()), int((self.P["blur_px"].round(2) <= round(t, 2)).sum()))
         self.assertEqual(read_selection(self.out)["max_blur_px"], t)
         make_all(self.out, self.cfg)
-        P = apply_selection(self.out, None)
+        P = apply_selection(self.out, None, source=None)
         self.assertTrue(P["selected"].all())
         self.assertIsNone(read_selection(self.out)["max_blur_px"])
+
+    def test_source_selection(self):
+        """Источник у монетки (синтетика: x = 38, y ≈ 150) — почти все частицы; в углу кадра — почти никто."""
+        P = apply_selection(self.out, None, source=[20, 90, 60, 210])
+        self.assertGreater(P["from_source"].mean(), 0.9)
+        self.assertEqual(read_selection(self.out)["source"], [20.0, 90.0, 60.0, 210.0])
+        P = apply_selection(self.out, 1.5)                       # источник остаётся прежним
+        self.assertEqual(read_selection(self.out)["source"], [20.0, 90.0, 60.0, 210.0])
+        self.assertTrue((P["selected"] <= P["from_source"]).all())
+        P = apply_selection(self.out, None, source=[650, 0, 719, 40])
+        self.assertLess(P["from_source"].mean(), 0.1)
+        apply_selection(self.out, None, source=None)
 
 
 class TestDotsRegime(unittest.TestCase):

@@ -29,6 +29,14 @@ def _cfg(path, **kw):
     return cfg
 
 
+def _source_args(s):
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--source", type=float, nargs=4, metavar=("X0", "Y0", "X1", "Y1"),
+                   help="область источника на кадре, пикс: только частицы, чья траектория назад "
+                        "проходит через неё (без рикошетов от стенок)")
+    g.add_argument("--no-source", action="store_true", help="снять отбор по источнику")
+
+
 def main(argv=None):
     from .pipeline import PipelineError
     try:
@@ -65,10 +73,12 @@ def _main(argv=None):
         s.add_argument("--workers", type=int)
         if name == "all":
             s.add_argument("--max-blur", type=float, help=blur_help)
+            _source_args(s)
 
     s = sub.add_parser("plot", help="графики по готовым результатам")
     s.add_argument("config")
     s.add_argument("--max-blur", type=float, help=blur_help)
+    _source_args(s)
 
     s = sub.add_parser("synth", help="синтетическая съёмка")
     s.add_argument("out")
@@ -122,13 +132,17 @@ def _main(argv=None):
             return 0
 
     if a.cmd in ("plot", "all"):
-        from .plots.figures import apply_selection, make_all, read_selection
+        from .plots.figures import KEEP, apply_selection, make_all, read_selection
         cfg = _cfg(a.config)
-        if a.max_blur is not None:
-            P = apply_selection(cfg.output, a.max_blur or None)
-            print(f"отобрано частиц: {int(P['selected'].sum())} из {len(P)}")
+        if a.max_blur is not None or a.source or a.no_source:
+            prev = read_selection(cfg.output)
+            mb = (a.max_blur or None) if a.max_blur is not None else prev.get("max_blur_px")
+            src = None if a.no_source else (a.source if a.source else KEEP)
+            P = apply_selection(cfg.output, mb, source=src)
+            print(f"отобрано частиц: {int(P['selected'].sum())} из {len(P)}"
+                  + (f" (из источника {int(P['from_source'].sum())})" if read_selection(cfg.output).get("source") else ""))
         elif not read_selection(cfg.output):
-            apply_selection(cfg.output, None)
+            apply_selection(cfg.output, None, source=None)
         for f in make_all(cfg.output, cfg):
             print(f)
         return 0

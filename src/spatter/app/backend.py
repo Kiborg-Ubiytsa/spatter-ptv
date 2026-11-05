@@ -68,6 +68,14 @@ def _png_url(path: str) -> str | None:
         return "data:image/png;base64," + base64.b64encode(fh.read()).decode("ascii")
 
 
+def read_selection_safe(run_dir: str) -> dict:
+    from ..plots import read_selection
+    try:
+        return read_selection(run_dir)
+    except (OSError, ValueError):
+        return {}
+
+
 def _read_json(path: str):
     try:
         with open(path, encoding="utf-8") as f:
@@ -439,7 +447,8 @@ class Api:
                       f, ensure_ascii=False, indent=2)
         try:
             run(cfg, verbose=False, progress=prog, should_stop=job.should_stop)
-            apply_selection(cfg.output, None)
+            # область источника запоминается для набора: новая обработка той же записи берёт её сразу
+            apply_selection(cfg.output, None, source=ds.get("src_rect"))
             make_all(cfg.output, cfg, progress=prog)
         except PCancelled:
             raise _Cancelled() from None
@@ -544,6 +553,8 @@ class Api:
             return [None if not np.isfinite(a) else float(a) for a in v]
 
         sel = read_selection(run_dir)
+        from ..source import initial_velocity
+        v0x, v0y = initial_velocity(P)
         return dict(
             image=img, image_gray=gray or img, width=w, height=h, mm_per_px=summary.get("mm_per_px"),
             frames=summary.get("frames"), fps=summary.get("fps"),
@@ -552,27 +563,44 @@ class Api:
             particles=dict(blur=col("blur_px", 2), angle=col("angle_deg", 2), speed=col("speed_m_s", 3),
                            weight=col("weight", 4) if "weight" in P else [1.0] * len(P),
                            width=col("width_mm", 3),
-                           method=P["method"].astype(str).tolist() if "method" in P else []),
+                           method=P["method"].astype(str).tolist() if "method" in P else [],
+                           # для отбора «из источника» в окне: откуда и куда частица полетела сначала
+                           x0=col("x_first_px", 2), y0=col("y_first_px", 2),
+                           vx0=[None if not np.isfinite(v) else round(float(v), 2) for v in v0x],
+                           vy0=[None if not np.isfinite(v) else round(float(v), 2) for v in v0y]),
             segs=segs, tracks=tracks, selection=sel,
         )
 
     @api_method
-    def apply_selection(self, run_dir: str, max_blur_px=None):
-        """Запоминает порог резкости и перестраивает графики по отобранным частицам."""
+    def apply_selection(self, run_dir: str, max_blur_px=None, source="keep"):
+        """Запоминает отбор (порог резкости и область источника) и перестраивает графики.
+
+        source — [x0, y0, x1, y1] в пикселях кадра, None — без отбора по источнику,
+        "keep" — оставить как было.
+        """
+        from ..source import normalize_rect
         run_dir = self._run_dir(run_dir)
         t = None if max_blur_px in (None, "", "all") else float(max_blur_px)
         if t is not None and t <= 0:
             raise UserError("Порог размытия должен быть больше нуля.")
-        job = self._start("plots", "Перестраиваю графики", self._selection_job, run_dir, t)
+        if source != "keep":
+            source = normalize_rect(source)
+        job = self._start("plots", "Перестраиваю графики", self._selection_job, run_dir, t, source)
         return job.to_dict()
 
-    def _selection_job(self, job: Job, run_dir: str, t):
+    def _selection_job(self, job: Job, run_dir: str, t, source="keep"):
         from ..plots import apply_selection, make_all
         job.set(stage="plots", done=0, total=1, unit="steps", message="Отбираю частицы…")
-        P = apply_selection(run_dir, t)
+        P = apply_selection(run_dir, t, source=source)
+        if source != "keep":
+            # область источника — свойство установки: следующая обработка этой записи возьмёт её же
+            ds_id = (_read_json(os.path.join(run_dir, "dataset.json")) or {}).get("id")
+            if ds_id and self._lib.get(ds_id):
+                self._lib.upsert(dict(id=ds_id, src_rect=source))
         kept = int(P["selected"].sum())
         if kept == 0:
-            raise UserError("С таким порогом не осталось ни одной частицы — сделай порог мягче.")
+            raise UserError("С таким отбором не осталось ни одной частицы — сделай порог мягче "
+                            "или выдели источник побольше.")
         cfg = load_config(os.path.join(run_dir, "config.yaml"))
         cfg.output = run_dir
 
@@ -580,7 +608,9 @@ class Api:
             job.set(done=done, total=total, message=f"Графики: {done}/{total}")
         make_all(run_dir, cfg, progress=prog)
         job.set(stage="done", message="Готово.")
-        return dict(run=run_dir, kept=kept, total=int(len(P)), max_blur_px=t)
+        sel = read_selection_safe(run_dir)
+        return dict(run=run_dir, kept=kept, total=int(len(P)), max_blur_px=t, source=sel.get("source"),
+                    from_source=sel.get("from_source"))
 
     @api_method
     def delete_run(self, run_dir: str):

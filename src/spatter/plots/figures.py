@@ -16,6 +16,7 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import Arc, Rectangle, Wedge
 
 from ..acceptance import acceptance_one, entry_point
+from ..source import from_source, normalize_rect
 from .style import STYLE as S, ru_number
 
 NICE = np.array([0.1, 0.2, 0.25, 0.5, 1, 2, 2.5, 5, 10, 20, 25, 50])
@@ -150,6 +151,8 @@ def _subtitle(n: int, summary: dict, weighted: bool, extra: str = "") -> str:
         parts.append("с поправкой на поле зрения")
     if summary.get("selection_max_blur_px") is not None:
         parts.append(f"резкие: размытие края ≤ {ru_number(summary['selection_max_blur_px'], 2)} пикс")
+    if summary.get("selection_source"):
+        parts.append("только из источника")
     if extra:
         parts.append(extra)
     return " · ".join(parts)
@@ -218,7 +221,7 @@ def fig_angle(P, summary, out, cfg, lim):
     fig, ax = _figure()
     ax.set_xlim(edges[0], edges[-1])
     _y_ticks(ax, max(c.max(initial=0), c_raw.max(initial=0)) * 1.15 + 1e-9)
-    xt = np.arange(-90, 91, 30)
+    xt = np.arange(np.ceil(edges[0] / 30) * 30, edges[-1] + 1e-9, 30)
     ax.set_xticks(xt, [f"{int(v)}" for v in xt])
     if lim is not None:
         for a, bb in ((edges[0], lim[0]), (lim[1], edges[-1])):
@@ -392,6 +395,13 @@ def fig_stack(results_dir, summary, out):
     fig.patch.set_facecolor(S.bg)
     ax = fig.add_axes([0.09, 0.8 / fig_h, img_w / 8.0, img_h / fig_h])
     ax.imshow(colorize(display_array(smax, bg, valid)), extent=[0, w * s, h * s, 0], interpolation="nearest")
+    src = summary.get("selection_source")
+    if src:
+        x0, y0, x1, y1 = src
+        ax.add_patch(Rectangle((x0 * s, y0 * s), (x1 - x0) * s, (y1 - y0) * s, fill=False, ec="#ffffff",
+                               lw=1.0, ls=(0, (3, 2)), zorder=3))
+        ax.text(x1 * s, y0 * s, " источник", color="#ffffff", fontproperties=S.tick_font, fontsize=8,
+                ha="left", va="bottom", zorder=3)
     ax.set_xlabel("x, мм", fontproperties=S.label_font, color=S.ink, labelpad=2)
     ax.set_ylabel("y, мм", fontproperties=S.label_font, color=S.ink, labelpad=2)
     for side in ax.spines.values():
@@ -412,22 +422,34 @@ def read_selection(results_dir: str) -> dict:
         return json.load(f) or {}
 
 
-def apply_selection(results_dir: str, max_blur_px: float | None) -> pd.DataFrame:
-    """Отмечает в particles.csv частицы из фокального слоя (столбец selected) и запоминает порог.
+KEEP = "keep"          # apply_selection(..., source=KEEP) — оставить прежнюю область источника
 
-    max_blur_px — допустимое размытие края, пикс; None — без отбора по резкости.
+
+def apply_selection(results_dir: str, max_blur_px: float | None, source=KEEP) -> pd.DataFrame:
+    """Отмечает в particles.csv отобранные частицы (столбец selected) и запоминает отбор.
+
+    max_blur_px — допустимое размытие края, пикс (частицы из фокального слоя); None — без
+    отбора по резкости. source — область источника [x0, y0, x1, y1] в пикселях: остаются
+    частицы, чья траектория, продлённая назад, проходит через неё (без рикошетов от стенок);
+    None — без отбора по источнику; KEEP — как было в selection.json.
     """
     path = os.path.join(results_dir, "particles.csv")
     P = pd.read_csv(path)
+    if isinstance(source, str) and source == KEEP:
+        source = read_selection(results_dir).get("source")
+    source = normalize_rect(source)
     if max_blur_px is None:
-        P["selected"] = True
+        sharp = np.ones(len(P), bool)
     else:
         # сравнение с точностью 0,01 пикс — так же, как считает окно приложения
-        P["selected"] = P["blur_px"].fillna(np.inf).round(2) <= round(float(max_blur_px), 2)
+        sharp = (P["blur_px"].fillna(np.inf).round(2) <= round(float(max_blur_px), 2)).to_numpy()
+    src_ok = from_source(P, source)
+    P["from_source"] = src_ok
+    P["selected"] = sharp & src_ok
     P.to_csv(path, index=False)
     with open(os.path.join(results_dir, SELECTION), "w", encoding="utf-8") as f:
-        json.dump(dict(max_blur_px=max_blur_px, kept=int(P["selected"].sum()), total=int(len(P))), f,
-                  ensure_ascii=False, indent=2)
+        json.dump(dict(max_blur_px=max_blur_px, source=source, kept=int(P["selected"].sum()),
+                       from_source=int(src_ok.sum()), total=int(len(P))), f, ensure_ascii=False, indent=2)
     return P
 
 
@@ -443,7 +465,12 @@ def make_all(results_dir: str, cfg, progress=None) -> list[str]:
     with open(os.path.join(results_dir, "summary.json"), encoding="utf-8") as f:
         summary = json.load(f)
     sel = read_selection(results_dir)
+    if sel and "selected" not in P:
+        # обработку перезапустили в той же папке: прежний отбор применяется к новым частицам
+        P = apply_selection(results_dir, sel.get("max_blur_px"), source=sel.get("source"))
+        sel = read_selection(results_dir)
     summary["selection_max_blur_px"] = sel.get("max_blur_px")
+    summary["selection_source"] = sel.get("source")
     if "selected" in P:
         P = P[P["selected"].astype(bool)].copy()
     out = os.path.join(results_dir, "figures")
