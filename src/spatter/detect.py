@@ -120,8 +120,8 @@ class FrameSource:
         if small.any():
             labels[small[labels]] = 0
             labels = measure.label(labels > 0, connectivity=2)
-        labels, split_ids = split_merged(labels, smooth, hi, cfg)
-        dets = measure_regions(labels, residual, smooth, raw, valid, noise, cfg, split_ids)
+        labels, split_ids, parent = split_merged(labels, smooth, hi, cfg)
+        dets = measure_regions(labels, residual, smooth, raw, valid, noise, cfg, split_ids, parent)
         for k, det in enumerate(dets):
             det["idx"] = i
             det["frame"] = self.refs[i].number
@@ -148,7 +148,7 @@ def robust_noise(values: np.ndarray, floor_raw: float, sigma_px: float) -> float
 
 
 def measure_regions(labels, residual, smooth, raw, valid, noise, cfg: Config,
-                    split_ids: set | None = None) -> list[dict]:
+                    split_ids: set | None = None, parent: dict | None = None) -> list[dict]:
     d = cfg.detection
     sat_level = cfg.camera.saturation
     invalid_near = ndi.binary_dilation(~valid, iterations=2)
@@ -206,6 +206,7 @@ def measure_regions(labels, residual, smooth, raw, valid, noise, cfg: Config,
             saturated=float((raw[ys, xs] >= sat_level).mean()),
             truncated=truncated, trunc_front=trunc_front, trunc_rear=trunc_rear,
             split=bool(split_ids and r.label in split_ids),
+            parent=int(parent.get(r.label, r.label)) if parent else int(r.label),
             front_x=cx + ux * fa, front_y=cy + uy * fa,
             y0=int(sl[0].start), x0=int(sl[1].start), y1=int(sl[0].stop), x1=int(sl[1].stop),
         ))
@@ -331,6 +332,37 @@ def front_edge(img: np.ndarray, cx: float, cy: float, ux: float, uy: float,
     return float("nan")
 
 
+def is_ring(m: np.ndarray, sm: np.ndarray, pk: float, sectors: int = 12) -> bool:
+    """Похожа ли область на кольцо — изображение частицы не в фокусе.
+
+    Кольцо: центр (средневзвешенная точка) тёмный, а яркий ободок окружает его со
+    всех сторон — яркие пиксели вдали от центра есть почти во всех секторах.
+    У двух слипшихся частиц центр тоже тёмный (перемычка), но яркое только по оси,
+    поэтому их кольцом не считаем. Проверка не зависит от того, сомкнулся ли ободок
+    (у настоящих колец он рвётся и смыкается от кадра к кадру из-за шума).
+    """
+    w = np.where(m, np.clip(sm, 0, None), 0.0)
+    tot = w.sum()
+    if tot <= 0 or m.sum() < 40:
+        return False
+    yy, xx = np.nonzero(m)
+    ww = w[yy, xx]
+    cy, cx = (ww * yy).sum() / tot, (ww * xx).sum() / tot
+    iy, ix = int(round(cy)), int(round(cx))
+    if not (0 <= iy < m.shape[0] and 0 <= ix < m.shape[1]):
+        return False
+    if sm[iy, ix] >= 0.5 * pk:                       # центр яркий — не кольцо
+        return False
+    d = np.hypot(yy - cy, xx - cx)
+    r_med = float(np.median(d[ww >= 0.5 * pk])) if (ww >= 0.5 * pk).any() else 0.0
+    if r_med < 3.0:
+        return False
+    bright = (ww >= 0.25 * pk) & (d >= 0.5 * r_med)
+    ang = np.arctan2(yy[bright] - cy, xx[bright] - cx)
+    covered = np.unique(np.floor((ang + np.pi) / (2 * np.pi) * sectors).astype(int) % sectors)
+    return len(covered) >= 0.75 * sectors
+
+
 def split_merged(labels: np.ndarray, smooth: np.ndarray, hi: float, cfg: Config):
     """Разделяет слипшиеся следы соседних частиц.
 
@@ -338,10 +370,18 @@ def split_merged(labels: np.ndarray, smooth: np.ndarray, hi: float, cfg: Config)
     каком-то уровне область распадается на несколько ярких ядер, каждое ядро
     становится «семенем», и область делится по водоразделу яркости (watershed):
     каждый пиксель отходит к тому ядру, к которому ведёт подъём яркости.
+
+    Кольцо (область с дыркой) не делится: так выглядит одна частица не в фокусе,
+    а её яркий ободок часто распадается на дуги, которые иначе стали бы отдельными
+    «частицами», летящими бок о бок.
+
+    Возвращает новые метки, номера разделённых кусков и parent: метка → номер
+    исходной области (у кусков одной области он общий).
     """
     d = cfg.detection
     out = np.zeros_like(labels)
     split_ids: set[int] = set()
+    parent: dict[int, int] = {}
     nxt = 1
     for r in measure.regionprops(labels):
         sl = r.slice
@@ -349,7 +389,8 @@ def split_merged(labels: np.ndarray, smooth: np.ndarray, hi: float, cfg: Config)
         sm = smooth[sl]
         pk = sm[m].max()
         markers = None
-        for rel in d.split_levels:
+        levels = () if is_ring(m, sm, pk) else d.split_levels      # кольцо — одна частица
+        for rel in levels:
             sub = m & (sm >= rel * pk)
             lab = measure.label(sub, connectivity=2)
             keep = []
@@ -363,6 +404,7 @@ def split_merged(labels: np.ndarray, smooth: np.ndarray, hi: float, cfg: Config)
                 break
         if markers is None:
             out[sl][m] = nxt
+            parent[nxt] = r.label
             nxt += 1
             continue
         ws = segmentation.watershed(-sm, markers, mask=m)
@@ -371,5 +413,6 @@ def split_merged(labels: np.ndarray, smooth: np.ndarray, hi: float, cfg: Config)
             if sel.any():
                 out[sl][sel] = nxt
                 split_ids.add(nxt)
+                parent[nxt] = r.label
                 nxt += 1
-    return out, split_ids
+    return out, split_ids, parent

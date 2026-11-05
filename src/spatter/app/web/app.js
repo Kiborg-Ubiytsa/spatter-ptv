@@ -405,7 +405,8 @@ function renderStack() {
   if (S.st.loading || (!D && !S.st.err)) left += `<div class="empty"><div class="px px-16 blink">Загружаю…</div></div>`;
   let right = "";
   if (D) {
-    const shows = [["both", "Все следы"], ["kept", "Отобранные"], ["rejected", "Отброшенные"], ["none", "Без следов"]];
+    const shows = [["both", "Все следы"], ["kept", "Отобранные"], ["rejected", "Отброшенные"],
+      ["particles", "По частицам"], ["none", "Без следов"]];
     left += `<div class="row"><div class="seg" role="group" aria-label="Что показывать поверх">${shows.map(([k, t]) =>
       `<button class="btn btn--sm ${S.st.show === k ? "is-on" : ""}" data-show="${k}" aria-pressed="${S.st.show === k}">${t}</button>`).join("")}</div>
       <span class="legend small"><span class="swatch swatch--kept"></span>резкие <span class="swatch swatch--rej"></span>размытые</span></div>
@@ -456,6 +457,8 @@ function image(src) {
   return IMGS[src];
 }
 function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+const PARTICLE_COLORS = ["#e6194b", "#3cb44b", "#ffe119", "#4363d8", "#f58231", "#911eb4", "#46f0f0",
+  "#f032e6", "#bcf60c", "#fabebe", "#008080", "#e6beff"];
 const SEG_KEPT = "#62f2e2";
 const SEG_REJ = "#ff5a4a";
 function fitCanvas(cv, w, h) {
@@ -482,6 +485,21 @@ function drawStack() {
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(im, 0, 0, w, h);
   if (S.st.show === "none") return;
+  if (S.st.show === "particles") {
+    // каждая частица своим цветом: одна цепочка бус должна быть одного цвета от начала до конца;
+    // смена цвета посреди цепочки — траекторию разрезали на несколько частиц
+    ctx.lineCap = "round";
+    ctx.lineWidth = Math.max(2, Math.min(5, k * 1.8));
+    const sx2 = w / D.width, sy2 = h / D.height;
+    for (const s of D.segs) {
+      ctx.strokeStyle = PARTICLE_COLORS[(s[0] * 7) % PARTICLE_COLORS.length];
+      ctx.beginPath();
+      ctx.moveTo((s[1] + 0.5) * sx2, (s[2] + 0.5) * sy2);
+      ctx.lineTo((s[3] + 0.5) * sx2, (s[4] + 0.5) * sy2);
+      ctx.stroke();
+    }
+    return;
+  }
   const keep = keptMask(D, S.st.T);
   const sx = w / D.width, sy = h / D.height;
   ctx.lineWidth = Math.max(1, Math.min(2, k * 0.8));

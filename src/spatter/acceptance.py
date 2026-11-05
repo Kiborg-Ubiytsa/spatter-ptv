@@ -52,8 +52,13 @@ _ERODE_CACHE: dict = {}
 
 
 def _eroded(valid: np.ndarray, m: int) -> np.ndarray:
-    key = (id(valid), m)
+    # ключ — содержимое маски, а не id(): после обработки одной записи её маска
+    # освобождается, и у маски следующей записи часто оказывается тот же id —
+    # тогда поправка считалась бы по чужой маске
+    key = (valid.shape, hash(np.packbits(valid).tobytes()), m)
     if key not in _ERODE_CACHE:
+        if len(_ERODE_CACHE) > 64:
+            _ERODE_CACHE.clear()
         _ERODE_CACHE[key] = ndi.binary_erosion(valid, iterations=m) if m >= 1 else valid
     return _ERODE_CACHE[key]
 
@@ -93,13 +98,16 @@ def add_weights(P: pd.DataFrame, valid: np.ndarray, fps: float, duty: float | No
     duty = duty if duty else 1.0
     P = P.copy()
     acc, exs, eys = [], [], []
+    w_all = P["width_px"].to_numpy(float)
+    w_fill = float(np.nanmedian(w_all)) if np.isfinite(w_all).any() else 2.0
     for r in P.itertuples():
+        width = r.width_px if np.isfinite(r.width_px) else w_fill
         vx_f, vy_f = r.vx_px_s / fps, r.vy_px_s / fps
         ex, ey = entry_point(r.x_first_px, r.y_first_px, vx_f, vy_f, valid)
         exs.append(ex)
         eys.append(ey)
-        margin = 2.0 + 0.75 * r.width_px
-        min_path = (single_min_aspect - 1.0) * 1.5 * r.width_px
+        margin = 2.0 + 0.75 * width
+        min_path = (single_min_aspect - 1.0) * 1.5 * width
         acc.append(acceptance_one(ex, ey, vx_f, vy_f, duty, valid, margin, use_single, min_path))
     P["entry_x"], P["entry_y"] = exs, eys
     P["acceptance"] = acc

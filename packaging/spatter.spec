@@ -10,6 +10,10 @@ ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 SRC = os.path.join(ROOT, "src")
 PKG = os.path.join(ROOT, "packaging")
 
+# номер версии — из пакета, чтобы «О программе» в macOS не отставал от релиза
+with open(os.path.join(SRC, "spatter", "__init__.py"), encoding="utf-8") as fh:
+    VERSION = next(l.split("=")[1].strip().strip('"\'') for l in fh if l.startswith("__version__"))
+
 if sys.platform == "win32":
     ICON = os.path.join(PKG, "icon.ico")
 elif sys.platform == "darwin":
@@ -54,7 +58,8 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleDisplayName": "Spatter PTV",
             "CFBundleName": "Spatter PTV",
-            "CFBundleShortVersionString": "0.2.0",
+            "CFBundleShortVersionString": VERSION,
+            "CFBundleVersion": VERSION,
             "NSHighResolutionCapable": True,
             "LSApplicationCategoryType": "public.app-category.education",
         },

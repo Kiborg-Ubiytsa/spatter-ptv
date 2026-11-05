@@ -24,6 +24,16 @@ SELECTION = "selection.json"
 
 
 # --------------------------------------------------------------------------- общие детали
+def _angle_edges(angles, b: float) -> np.ndarray:
+    """Края бинов углов: от −90° до 90°, шире — если есть частицы, летящие чуть назад
+    (трекер пропускает до max_angle_from_normal_deg), иначе они молча выпали бы из графика."""
+    a = np.asarray(angles, float)
+    a = a[np.isfinite(a)]
+    lo = min(-90.0, float(np.floor(a.min() / b) * b)) if a.size else -90.0
+    hi = max(90.0, float(np.ceil(a.max() / b) * b)) if a.size else 90.0
+    return np.arange(lo, hi + b / 2, b)
+
+
 def _nice(x: float) -> float:
     return float(NICE[np.argmin(np.abs(np.log(NICE / max(x, 1e-9))))])
 
@@ -184,9 +194,9 @@ def reliable_angle_limits(P, summary, cfg, valid) -> tuple[float, float] | None:
         return None
     fps = summary["fps"]
     duty = summary.get("duty_used") or 1.0
-    v = float(np.median(np.hypot(P.vx_px_s, P.vy_px_s))) / fps
-    ex, ey = float(np.median(P.entry_x)), float(np.median(P.entry_y))
-    wpx = float(np.median(P.width_px))
+    v = float(np.nanmedian(np.hypot(P.vx_px_s, P.vy_px_s))) / fps
+    ex, ey = float(np.nanmedian(P.entry_x)), float(np.nanmedian(P.entry_y))
+    wpx = float(np.nanmedian(P.width_px))
     a0 = np.radians(cfg.geometry.normal_deg)
     angs = np.arange(-89, 90, 1.0)
     acc = np.array([acceptance_one(ex, ey, v * np.cos(a0 + np.radians(a)), -v * np.sin(a0 + np.radians(a)),
@@ -202,16 +212,16 @@ def fig_angle(P, summary, out, cfg, lim):
     weighted = cfg.analysis.acceptance_correction
     w = _weights(P, weighted)
     b = cfg.plots.angle_bin_deg
-    edges = np.arange(-90, 90 + b, b)
+    edges = _angle_edges(P.angle_deg, b)
     c, _ = np.histogram(P.angle_deg, edges, weights=w)
     c_raw, _ = np.histogram(P.angle_deg, edges)
     fig, ax = _figure()
-    ax.set_xlim(-90, 90)
+    ax.set_xlim(edges[0], edges[-1])
     _y_ticks(ax, max(c.max(initial=0), c_raw.max(initial=0)) * 1.15 + 1e-9)
     xt = np.arange(-90, 91, 30)
     ax.set_xticks(xt, [f"{int(v)}" for v in xt])
     if lim is not None:
-        for a, bb in ((-90, lim[0]), (lim[1], 90)):
+        for a, bb in ((edges[0], lim[0]), (lim[1], edges[-1])):
             if bb > a:
                 ax.axvspan(a, bb, facecolor=S.shade, edgecolor="none", lw=0, zorder=1, alpha=0.7)
     _bars(ax, edges, c, S.series[0])
@@ -250,8 +260,9 @@ def fig_rose(P, summary, out, cfg):
     weighted = cfg.analysis.acceptance_correction
     w = _weights(P, weighted)
     b = cfg.plots.rose_bin_deg
-    edges = np.arange(-90, 90 + b, b)
+    edges = _angle_edges(P.angle_deg, b)
     c, _ = np.histogram(P.angle_deg, edges, weights=w)
+    below = max(edges[-1] - 90.0, -90.0 - edges[0], 0.0)   # лепестки ниже горизонта (частицы летят назад)
     fig, ax = _figure(size=(8.0, 4.8))
     fig.subplots_adjust(left=0.02, right=0.98, top=0.9, bottom=0.04)
     r = np.sqrt(c)
@@ -277,7 +288,7 @@ def fig_rose(P, summary, out, cfg):
     ax.plot([-R * 1.04, R * 1.04], [0, 0], color=S.axis, lw=0.8, zorder=2, solid_capstyle="butt")
     ax.set_aspect("equal")
     ax.set_xlim(-R * 1.3, R * 1.3)
-    ax.set_ylim(-R * 0.14, R * 1.2)
+    ax.set_ylim(-R * max(0.14, np.sin(np.radians(below)) + 0.06), R * 1.2)
     ax.axis("off")
     _note(fig, _subtitle(len(P), summary, weighted), y=0.975, va="top")
     _note(fig, "радиус ~ √N: площадь лепестка = число частиц · нормаль вверх, + углы против часовой")
@@ -324,7 +335,7 @@ def fig_visibility(P, summary, out, cfg, valid):
     duty = summary.get("duty_used") or 1.0
     s = summary["mm_per_px"]
     ex, ey = float(np.median(P.entry_x)), float(np.median(P.entry_y))
-    wpx = float(np.median(P.width_px))
+    wpx = float(np.nanmedian(P.width_px))
     vmax = float(np.quantile(P.speed_m_s, 0.99)) * 1.5
     speeds = np.linspace(vmax / 40, vmax, 40)
     angs = np.arange(-88, 89, 4.0)

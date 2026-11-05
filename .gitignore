@@ -9,6 +9,7 @@ dist/
 results/
 validation/
 validation_depth/
+validation_dots/
 smoke-frames/
 smoke.zip
 *.zip

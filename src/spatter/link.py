@@ -109,7 +109,15 @@ def ncc_shift(img_a: np.ndarray, img_b: np.ndarray, box: tuple[int, int, int, in
 
 
 def link_pair(a: FrameData, b: FrameData, cfg: Config) -> list[dict]:
-    """Все допустимые пары (частица на кадре a → частица на кадре b) с их корреляцией."""
+    """Все допустимые пары (частица на кадре a → частица на кадре b) с их корреляцией.
+
+    Это только кандидаты: какая пара — продолжение какого трека, решает сборка
+    треков (tracks.build_tracks) по согласию с траекторией. Корреляция здесь даёт
+    точный сдвиг и отсеивает явно непохожие пятна (R < ncc_min). Если посчитать её
+    нельзя (у края кадра шаблон не помещается в окно поиска), пара остаётся
+    кандидатом со сдвигом по центроидам и R = NaN: иначе траектории вдоль верхнего
+    и нижнего края рвались бы на каждом кадре.
+    """
     t = cfg.tracking
     if not a.detections or not b.detections:
         return []
@@ -129,7 +137,8 @@ def link_pair(a: FrameData, b: FrameData, cfg: Config) -> list[dict]:
                 continue
             if _angle_between(ddx, ddy, nx, ny) > t.max_angle_from_normal_deg:
                 continue
-            if da["aspect"] >= t.elongated_aspect:
+            # ось — только у настоящего штриха; у разрезанного или слипшегося пятна она случайна
+            if da["aspect"] >= t.elongated_aspect and not da.get("split", False):
                 ang = _angle_between(ddx, ddy, np.cos(da["theta"]), np.sin(da["theta"]))
                 ang = min(ang, 180.0 - ang)          # ось следа без направления
                 if ang > t.axis_tol_deg:
@@ -141,10 +150,11 @@ def link_pair(a: FrameData, b: FrameData, cfg: Config) -> list[dict]:
             res = ncc_shift(a.smooth, b.smooth, box, (ddx, ddy), pad_s,
                             flux_mask=flux_a, min_flux=t.min_template_flux)
             if res is None:
-                continue
-            dx, dy, r = res
-            if r < t.ncc_min:
-                continue
+                dx, dy, r = ddx, ddy, float("nan")   # корреляцию не посчитать — решит сборка треков
+            else:
+                dx, dy, r = res
+                if r < t.ncc_min:
+                    continue
             out.append(dict(idx_a=a.idx, k_a=da["k"], idx_b=b.idx, k_b=db["k"],
                             gap=gap, dx=dx, dy=dy, dx_centroid=ddx, dy_centroid=ddy, ncc=r))
     return out

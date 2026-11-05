@@ -78,8 +78,10 @@ def _main(argv=None):
     s.add_argument("--rate", type=float, default=0.1, help="частиц на кадр")
 
     s = sub.add_parser("validate", help="проверка на синтетике")
-    s.add_argument("--out", default="validation")
-    s.add_argument("--frames", type=int, default=2500)
+    s.add_argument("--out", default=None, help="папка (по умолчанию validation или validation_dots)")
+    s.add_argument("--regime", choices=["streaks", "dots"], default="streaks",
+                   help="streaks — длинная выдержка, штрихи; dots — короткая, цепочки точек-бус")
+    s.add_argument("--frames", type=int, default=None, help="кадров (по умолчанию 2500 для streaks, 1500 для dots)")
     s.add_argument("--seed", type=int, default=21)
     s.add_argument("--workers", type=int, default=0)
 
@@ -140,7 +142,9 @@ def _main(argv=None):
 
     if a.cmd == "validate":
         from .validate import run_validation
-        rep = run_validation(a.out, n_frames=a.frames, seed=a.seed, workers=a.workers)
+        out = a.out or ("validation" if a.regime == "streaks" else "validation_dots")
+        n = a.frames or (2500 if a.regime == "streaks" else 1500)
+        rep = run_validation(out, n_frames=n, seed=a.seed, workers=a.workers, regime=a.regime)
         print(json.dumps(rep, ensure_ascii=False, indent=1))
         return 0
 

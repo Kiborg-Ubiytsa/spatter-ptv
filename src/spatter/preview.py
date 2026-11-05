@@ -57,8 +57,8 @@ def preview(cfg: Config, index: int, out, frame_number: int | None = None, refs=
         da = a.detections[l["k_a"]]
         axes[0].add_patch(FancyArrowPatch((da["x"], da["y"]), (da["x"] + l["dx"], da["y"] + l["dy"]),
                                           arrowstyle="->", color="#42d9c8", lw=1.2, mutation_scale=10))
-        axes[0].text(da["x"] + l["dx"] / 2, da["y"] + l["dy"] / 2 - 4, f"R={l['ncc']:.2f}",
-                     color="#42d9c8", fontsize=7)
+        r_txt = f"R={l['ncc']:.2f}" if np.isfinite(l["ncc"]) else "R —"
+        axes[0].text(da["x"] + l["dx"] / 2, da["y"] + l["dy"] / 2 - 4, r_txt, color="#42d9c8", fontsize=7)
     fig.text(0.01, 0.005, "жёлтое — частица целиком в рабочей области, красное — касается маски или края; "
              "кружок — передний край следа; стрелка — связь по кросс-корреляции",
              fontsize=8)
@@ -68,4 +68,4 @@ def preview(cfg: Config, index: int, out, frame_number: int | None = None, refs=
     return dict(frame=refs[index].number, index=index, frames=len(refs),
                 detections=[len(a.detections), len(b.detections)],
                 links=len(links), noise=[float(a.noise), float(b.noise)],
-                ncc=[round(float(l["ncc"]), 3) for l in links])
+                ncc=[round(float(l["ncc"]), 3) if np.isfinite(l["ncc"]) else None for l in links])

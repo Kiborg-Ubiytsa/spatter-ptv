@@ -40,6 +40,12 @@ def match_truth(P: pd.DataFrame, truth: pd.DataFrame, fps: float, mm_per_px: flo
     return pd.concat([M, T], axis=1)
 
 
+def _wmedian(x, w) -> float:
+    o = np.argsort(x)
+    cw = np.cumsum(np.asarray(w, float)[o])
+    return float(np.asarray(x)[o][np.searchsorted(cw, cw[-1] / 2)])
+
+
 def ks_weighted(x, wx, y) -> float:
     """Расстояние Колмогорова — Смирнова между взвешенной выборкой x и выборкой y."""
     x, wx, y = np.asarray(x, float), np.asarray(wx, float), np.asarray(y, float)
@@ -49,6 +55,59 @@ def ks_weighted(x, wx, y) -> float:
     Fx = cx[np.searchsorted(x[ox], grid, side="right")]
     Fy = np.searchsorted(np.sort(y), grid, side="right") / len(y)
     return float(np.max(np.abs(Fx - Fy)))
+
+
+def assign_truth(dets: pd.DataFrame, truth: pd.DataFrame, fps: float, mm_per_px: float, duty: float,
+                 start_number: int, coin_x: float = 38.0, tol_px: float = 5.0) -> np.ndarray:
+    """Для каждой детекции — номер настоящей частицы, чей путь за экспозицию этого кадра
+    проходит ближе tol_px от центра пятна (−1, если такой нет)."""
+    dt = 1.0 / fps
+    v_px = truth.speed_m_s.to_numpy() * 1000 / mm_per_px
+    vx = v_px * np.cos(np.radians(truth.angle_deg.to_numpy()))
+    vy = -v_px * np.sin(np.radians(truth.angle_deg.to_numpy()))
+    born = truth.t_birth_s.to_numpy()
+    yb = truth.y_birth.to_numpy()
+    out = np.full(len(dets), -1)
+    pos = {n: i for i, n in enumerate(dets.index)}
+    for f, g in dets.groupby("frame"):
+        t0 = (f - start_number) * dt
+        te = t0 + duty * dt
+        ts = np.maximum(t0, born)
+        ii = np.nonzero((te > ts) & (born + 0.2 > t0))[0]
+        if not len(ii):
+            continue
+        ax = coin_x + vx[ii] * (ts[ii] - born[ii])
+        ay = yb[ii] + vy[ii] * (ts[ii] - born[ii])
+        ex = vx[ii] * (te - ts[ii])
+        ey = vy[ii] * (te - ts[ii])
+        L2 = np.maximum(ex * ex + ey * ey, 1e-9)
+        for n, x, y in zip(g.index, g.x.to_numpy(), g.y.to_numpy()):
+            u = np.clip(((x - ax) * ex + (y - ay) * ey) / L2, 0, 1)
+            d = np.hypot(ax + u * ex - x, ay + u * ey - y)
+            j = int(np.argmin(d))
+            if d[j] < tol_px:
+                out[pos[n]] = ii[j]
+    return out
+
+
+def tracking_report(dets: pd.DataFrame, P: pd.DataFrame, truth_of_det: np.ndarray) -> dict:
+    """Насколько верно собраны треки.
+
+    duplicates — лишние строки particles.csv: одна настоящая частица дала несколько;
+    mixed — строки, собранные из детекций двух и более настоящих частиц (перепутаны).
+    """
+    D = dets.assign(truth=truth_of_det)
+    D = D[D.truth >= 0]
+    if D.empty or P.empty:
+        return dict(duplicates=0, duplicate_share=0.0, mixed=0, mixed_share=0.0, split_truths=0)
+    major = D.groupby("track").truth.agg(lambda x: x.value_counts().index[0])
+    n_truth = D.groupby("track").truth.nunique()
+    t_of_p = P.particle.map(major)
+    per_truth = t_of_p.dropna().value_counts()
+    dup = int((per_truth - 1).clip(lower=0).sum())
+    mixed = int(P.particle.map(n_truth).fillna(1).ge(2).sum())
+    return dict(duplicates=dup, duplicate_share=dup / len(P), mixed=mixed, mixed_share=mixed / len(P),
+                split_truths=int((per_truth >= 2).sum()))
 
 
 def report(P: pd.DataFrame, truth: pd.DataFrame, M: pd.DataFrame) -> dict:
@@ -81,9 +140,23 @@ def report(P: pd.DataFrame, truth: pd.DataFrame, M: pd.DataFrame) -> dict:
     return out
 
 
-def run_validation(out_dir: str, n_frames: int = 2500, seed: int = 21, rate: float = 0.1,
-                   fps: float = 525.0, duty: float = 0.9, workers: int = 0) -> dict:
-    """Синтетика → конвейер → сравнение с ответом; пишет report.json и validation.png."""
+REGIMES = {
+    # длинная выдержка: частица рисует штрих, видна 3–5 кадров
+    "streaks": dict(duty=0.9, rate=0.1, gen=dict(birth_spread_px=30)),
+    # короткая выдержка, медленные частицы: траектория — цепочка точек-бус на десятки кадров,
+    # в кадре одновременно десятки частиц (как на настоящих записях лазерного плавления)
+    "dots": dict(duty=0.1, rate=0.5, gen=dict(birth_spread_px=40, speed_median=1.0, speed_sigma_log=0.35,
+                                             angle_sigma_deg=35)),
+}
+
+
+def run_validation(out_dir: str, n_frames: int = 2500, seed: int = 21, rate: float | None = None,
+                   fps: float = 525.0, duty: float | None = None, workers: int = 0,
+                   regime: str = "streaks") -> dict:
+    """Синтетика → конвейер → сравнение с ответом; пишет report.json и validation.png.
+
+    regime — «streaks» (штрихи) или «dots» (бусы), см. REGIMES.
+    """
     import json
     import os
 
@@ -95,16 +168,22 @@ def run_validation(out_dir: str, n_frames: int = 2500, seed: int = 21, rate: flo
     from .pipeline import run
     from .synth import generate
 
+    reg = REGIMES[regime]
+    duty = reg["duty"] if duty is None else duty
+    rate = reg["rate"] if rate is None else rate
     frames = os.path.join(out_dir, "frames")
     res = os.path.join(out_dir, "results")
     truth = generate(frames, n_frames=n_frames, fps=fps, duty=duty, seed=seed,
-                     rate_per_frame=rate, birth_spread_px=30)
+                     rate_per_frame=rate, **reg["gen"])
     cfg = load_config(None, frames=frames, output=res, workers=workers)
     cfg.camera.fps = fps
     summary = run(cfg, verbose=True)
     P = pd.read_csv(os.path.join(res, "particles.csv"))
     M = match_truth(P, truth, fps, cfg.camera.mm_per_px, duty, 5000)
     rep = report(P, truth, M)
+    rep["regime"] = regime
+    D = pd.read_csv(os.path.join(res, "detections.csv.gz"))
+    rep.update(tracking_report(D, P, assign_truth(D, truth, fps, cfg.camera.mm_per_px, duty, 5000)))
     cone = cfg.plots.speed_cone_deg
     if cone is not None:
         t, p = truth[truth.angle_deg.abs() <= cone], P[P.angle_deg.abs() <= cone]
@@ -113,7 +192,7 @@ def run_validation(out_dir: str, n_frames: int = 2500, seed: int = 21, rate: flo
         rep["cone_weighted"] = float(p.weight.sum())
         rep["cone_ks_speed_weighted"] = ks_weighted(p.speed_m_s, p.weight, t.speed_m_s)
         rep["cone_speed_median_true"] = float(t.speed_m_s.median())
-        rep["cone_speed_median_found"] = float(np.median(np.repeat(p.speed_m_s, 1)))
+        rep["cone_speed_median_found"] = _wmedian(p.speed_m_s.to_numpy(), p.weight.to_numpy())
     rep["duty_true"] = duty
     rep["duty_est"] = summary.get("duty_used")
     with open(os.path.join(out_dir, "report.json"), "w", encoding="utf-8") as f:

@@ -55,6 +55,8 @@ def measure_scale(path: str, rows: tuple[int, int] | None = None, pmin: float = 
         den = y0 - 2 * y1 + y2
         pc.append(i + (0.5 * (y0 - y2) / den if den != 0 else 0.0))
     pc = np.array(pc)
+    if len(pc) < 3:
+        raise ValueError("Не нашёл деления линейки. Нужна чёткая фотография миллиметровых делений поперёк кадра.")
     k = np.round((pc - pc[0]) / p_fft)
     A = np.vstack([k, np.ones_like(k)]).T
     (px_per_mm, x0), *_ = np.linalg.lstsq(A, pc, rcond=None)

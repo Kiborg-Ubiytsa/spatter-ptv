@@ -9,7 +9,7 @@ from spatter.config import load_config
 from spatter.pipeline import run
 from spatter.plots.figures import apply_selection, make_all, read_selection
 from spatter.synth import generate
-from spatter.validate import match_truth, report
+from spatter.validate import REGIMES, assign_truth, match_truth, report, tracking_report
 
 
 class TestPipeline(unittest.TestCase):
@@ -66,6 +66,43 @@ class TestPipeline(unittest.TestCase):
         P = apply_selection(self.out, None)
         self.assertTrue(P["selected"].all())
         self.assertIsNone(read_selection(self.out)["max_blur_px"])
+
+
+class TestDotsRegime(unittest.TestCase):
+    """Короткая выдержка: траектория — цепочка точек на десятки кадров, в кадре плотно.
+
+    Корреляция круглые точки не различает; раньше одна частица распадалась в среднем
+    на 2–3 «частицы», а половина треков перескакивала на соседей.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        d = cls.tmp.name
+        frames, out = os.path.join(d, "frames"), os.path.join(d, "results")
+        reg = REGIMES["dots"]
+        truth = generate(frames, n_frames=260, seed=7, duty=reg["duty"], rate_per_frame=reg["rate"], **reg["gen"])
+        cfg = load_config(None, frames=frames, output=out, workers=1, chunk_frames=130)
+        cfg.camera.fps = 525.0
+        run(cfg, verbose=False)
+        P = pd.read_csv(os.path.join(out, "particles.csv"))
+        D = pd.read_csv(os.path.join(out, "detections.csv.gz"))
+        cls.rep = tracking_report(D, P, assign_truth(D, truth, 525.0, cfg.camera.mm_per_px, reg["duty"], 5000))
+        M = match_truth(P, truth, 525.0, cfg.camera.mm_per_px, reg["duty"], 5000)
+        cls.speed_err = (M.speed_m_s_found / M.speed_m_s_true - 1)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_few_duplicates(self):
+        self.assertLess(self.rep["duplicate_share"], 0.15, self.rep)
+
+    def test_few_mixed(self):
+        self.assertLess(self.rep["mixed_share"], 0.15, self.rep)
+
+    def test_speed(self):
+        self.assertLess(abs(self.speed_err.median()), 0.01)
 
 
 if __name__ == "__main__":

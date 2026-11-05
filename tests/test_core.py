@@ -7,11 +7,15 @@ import zipfile
 import numpy as np
 from PIL import Image
 
-from spatter.acceptance import acceptance_one
-from spatter.detect import cross_profile
+import pandas as pd
+
+from spatter.acceptance import _eroded, acceptance_one
+from spatter.config import Config
+from spatter.detect import cross_profile, is_ring, split_merged
 from spatter.io import list_frames, read_frame, zip_folders
 from spatter.link import ncc_shift
 from spatter.scale import measure_scale
+from spatter.tracks import _assign, build_tracks, merge_twins
 
 
 def gaussian_streak(shape, x0, y0, length, angle_deg, sigma, amp=50.0):
@@ -117,6 +121,118 @@ class TestAcceptance(unittest.TestCase):
                                     0.9, valid, 4, True, 10)
         self.assertGreater(fast_normal, 0.95)
         self.assertLess(fast_steep, 0.3)
+
+
+class TestRings(unittest.TestCase):
+    """Частица не в фокусе — кольцо; его нельзя резать на дуги-«частицы»."""
+
+    def setUp(self):
+        yy, xx = np.mgrid[0:40, 0:40]
+        self.r = np.hypot(xx - 20, yy - 20)
+        self.phi = np.arctan2(yy - 20, xx - 20)
+        self.xx, self.yy = xx, yy
+
+    def test_ring_vs_merged_pair(self):
+        ring = 18 * (1 + 0.45 * np.cos(2 * self.phi)) * np.exp(-(self.r - 7) ** 2 / (2 * 1.8 ** 2))
+        broken = ring.copy()
+        broken[np.abs(self.phi - np.pi / 2) < 0.3] = 0          # ободок разомкнут — всё равно кольцо
+        pair = sum(20 * np.exp(-((self.xx - c) ** 2 + (self.yy - 20) ** 2) / (2 * 2.5 ** 2)) for c in (15, 25))
+        self.assertTrue(is_ring(ring > 0.6, ring, ring.max()))
+        self.assertTrue(is_ring(broken > 0.6, broken, broken.max()))
+        self.assertFalse(is_ring(pair > 0.6, pair, pair.max()))
+
+    def test_ring_not_split_pair_split(self):
+        ring = 18 * (1 + 0.45 * np.cos(2 * self.phi)) * np.exp(-(self.r - 7) ** 2 / (2 * 1.8 ** 2))
+        pair = sum(20 * np.exp(-((self.xx - c) ** 2 + (self.yy - 20) ** 2) / (2 * 2.5 ** 2)) for c in (14, 26))
+        for img, n in ((ring, 1), (pair, 2)):
+            labels = (img > 0.6).astype(int)
+            out, split_ids, parent = split_merged(labels, img, 3.0, Config())
+            self.assertEqual(len(np.unique(out[out > 0])), n)
+            self.assertEqual(len(set(parent.values())), 1)
+
+
+class TestAssign(unittest.TestCase):
+    def test_no_forced_pairs(self):
+        """Хорошая пара не жертвуется ради того, чтобы связать побольше частиц."""
+        B = 1e6
+        # частица 0 точно продолжается в 0; связать обе можно только «накрест» плохими парами —
+        # прежний алгоритм так и делал, потому что связывал как можно больше пар
+        cost = np.array([[0.05, 0.7], [0.8, B]])
+        self.assertEqual(_assign(cost, 0.5), [(0, 0)])
+        self.assertEqual(_assign(np.array([[1.5]]), 0.5), [])        # дороже, чем «нет пары»
+
+
+def _dets_links(tracks, n_frames, gap_at=None):
+    """Детекции и все попарные кандидаты для нескольких прямых траекторий: (x0, y0, vx, vy)."""
+    rows, links = [], []
+    for f in range(n_frames):
+        if gap_at is not None and f == gap_at:
+            continue
+        for k, (x0, y0, vx, vy) in enumerate(tracks):
+            x, y = x0 + vx * f, y0 + vy * f
+            rows.append(dict(idx=f, frame=1000 + f, k=k, x=x, y=y, split=False, parent=k, flux=100.0,
+                             truncated=False, trunc_front=False, ext_major=6.0, aspect=1.2,
+                             front_x=x + 2.0, front_y=y))
+    D = pd.DataFrame(rows)
+    fr = sorted(D.idx.unique())
+    for a, b in zip(fr[:-1], fr[1:]):
+        if b - a != 1:
+            continue
+        A, Bf = D[D.idx == a], D[D.idx == b]
+        for ra in A.itertuples():
+            for rb in Bf.itertuples():
+                if rb.x > ra.x:
+                    links.append(dict(idx_a=a, k_a=ra.k, idx_b=b, k_b=rb.k, gap=1,
+                                      dx=rb.x - ra.x, dy=rb.y - ra.y, ncc=0.97))
+    return D, pd.DataFrame(links)
+
+
+class TestTracking(unittest.TestCase):
+    def test_parallel_dots_not_mixed(self):
+        """Плотные одинаковые точки: корреляция их не различает, траектория — различает."""
+        tracks = [(10, 50, 12, 0.0), (10, 62, 12, 0.5), (20, 40, 14, 1.0), (15, 80, 10, -0.8)]
+        D, L = _dets_links(tracks, 25)
+        T = build_tracks(D, L, Config())
+        for k in range(len(tracks)):
+            self.assertEqual(T[T.k == k].track.nunique(), 1, f"частица {k} разрезана")
+        self.assertEqual(T.groupby("track").k.nunique().max(), 1)
+
+    def test_gap_is_stitched(self):
+        """Частица пропала на кадре — трек не рвётся."""
+        D, L = _dets_links([(10, 50, 12, 0.3)], 20, gap_at=9)
+        T = build_tracks(D, L, Config())
+        self.assertEqual(T.track.nunique(), 1)
+        row = T[T.idx == 10].iloc[0]
+        self.assertAlmostEqual(row.dx_in, 24.0, delta=1e-6)          # сдвиг за два кадра
+
+    def test_twins_merged(self):
+        """Пятно, разрезанное на два куска, летящих вместе, — одна частица."""
+        rows = []
+        for f in range(10):
+            for k, dy in enumerate((-4.0, 4.0)):
+                rows.append(dict(idx=f, frame=f, k=k, x=10 + 11.0 * f, y=50 + dy, split=True, parent=1,
+                                 flux=50.0, track=k, area=20, peak=10.0, snr=30.0, saturated=0.0,
+                                 truncated=False, trunc_front=False, trunc_rear=False, fwhm_minor_px=3.0,
+                                 edge_px=1.2, front_x=12 + 11.0 * f, front_y=50 + dy, dx_in=11.0, dy_in=0.0,
+                                 ncc_in=0.95, y0=40, x0=0, y1=60, x1=30))
+        M = merge_twins(pd.DataFrame(rows))
+        self.assertEqual(M.track.nunique(), 1)
+        self.assertEqual(len(M), 10)
+        self.assertAlmostEqual(M.y.mean(), 50.0)
+
+
+class TestErodeCache(unittest.TestCase):
+    def test_new_mask_not_mixed_with_old(self):
+        for _ in range(5):
+            v1 = np.ones((60, 80), bool)
+            v1[:, :10] = False
+            _eroded(v1, 3)
+            del v1
+            v2 = np.ones((60, 80), bool)
+            v2[:, :40] = False
+            from scipy import ndimage as ndi
+            self.assertTrue(np.array_equal(_eroded(v2, 3), ndi.binary_erosion(v2, iterations=3)))
+            del v2
 
 
 if __name__ == "__main__":
